@@ -340,6 +340,10 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # distinct static glyphs for blocked, working, done, idle, and unknown states.
 # status_indicators = "dots"
 
+# Number the spaces in the expanded sidebar from 1. The numbers match the indexed
+# switch_workspace jumps and are display-only; they are never part of the space name.
+# show_space_numbers = true
+
 # Accent color for highlights, borders, and navigation UI.
 # Accepts: hex (#89b4fa), named colors (cyan, blue, magenta), or rgb(r,g,b)
 # accent = "cyan"

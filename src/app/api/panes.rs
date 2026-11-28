@@ -2706,7 +2706,7 @@ mod tests {
         assert_eq!(
             success.result,
             ResponseResult::PaneCopyMotion {
-                pane_id: public_pane_id,
+                pane_id: public_pane_id.clone(),
                 cursor: PaneTextPoint { row: 1, col: 2 },
                 content_revision: 0,
             }

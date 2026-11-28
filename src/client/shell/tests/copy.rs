@@ -1377,9 +1377,9 @@ fn copy_mode_leaves_other_panes_and_borders_unchanged() {
         .iter()
         .find(|hit| hit.pane_id == "pane_2")
         .expect("other pane");
-    let cell = |frame: &crate::protocol::FrameData, x: u16, y: u16| {
+    fn cell(frame: &crate::protocol::FrameData, x: u16, y: u16) -> &crate::protocol::CellData {
         &frame.cells[usize::from(y) * usize::from(frame.width) + usize::from(x)]
-    };
+    }
     let border = cell(&frame, copy_hit.rect.x, copy_hit.rect.y);
     assert_eq!(border.symbol, "┌");
     assert_ne!(

@@ -359,6 +359,13 @@ status_indicators = "symbols"
 
 The symbols are static, so this option does not enable spinner animation.
 
+The expanded sidebar numbers every space from 1 in the order it lists them, including nested worktree spaces. Each number matches the indexed `switch_workspace` jump for that position, so with `switch_workspace = "prefix+shift+1..9"` the space showing `3` is the one `prefix+shift+3` focuses. The numbers are display-only and are never part of the space name. Hide them with:
+
+```toml
+[ui]
+show_space_numbers = false
+```
+
 ### Sidebar row layouts
 
 The expanded desktop sidebar renders each inner array in `rows` as one line. These are the complete default layouts:

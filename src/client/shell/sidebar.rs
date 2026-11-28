@@ -333,6 +333,7 @@ pub(crate) fn render_sidebar(
             state.selected_workspace_id.is_some(),
             dragged,
             palette,
+            config.show_space_numbers.then_some(entry_position + 1),
         );
         let group_toggle = render_parent_group_toggle(
             buffer,
@@ -689,6 +690,11 @@ pub(in crate::client::shell) fn workspace_rows(
     )
 }
 
+/// Columns reserved for the space number gutter in the expanded sidebar.
+const SPACE_NUMBER_WIDTH: u16 = 2;
+
+// Each flag is one client-owned row state taken straight from the shell render state.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::client::shell) fn render_workspace_rows(
     buffer: &mut Buffer,
     area: Rect,
@@ -701,13 +707,38 @@ pub(in crate::client::shell) fn render_workspace_rows(
     navigating: bool,
     dragged: bool,
     palette: &Palette,
+    number: Option<usize>,
 ) {
+    let gutter = u16::from(number.is_some()) * SPACE_NUMBER_WIDTH;
+    let content = Rect::new(
+        area.x.saturating_add(gutter),
+        area.y,
+        area.width.saturating_sub(gutter),
+        area.height,
+    );
+    if let Some(number) = number.filter(|_| area.height > 0) {
+        let foreground = if focused || dragged {
+            palette.text
+        } else if selected {
+            palette.overlay1
+        } else {
+            palette.overlay0
+        };
+        put_text(
+            buffer,
+            area.x,
+            area.y,
+            area.width.min(SPACE_NUMBER_WIDTH + 1),
+            &format!("{number:<2}"),
+            Style::default().fg(foreground),
+        );
+    }
     for (row_index, row) in rows.iter().enumerate() {
-        let y = area.y + row_index as u16;
-        if y >= area.bottom() {
+        let y = content.y + row_index as u16;
+        if y >= content.bottom() {
             break;
         }
-        let mut x = area.x;
+        let mut x = content.x;
         if entry.indented {
             let prefix = if row_index == 0 {
                 if entry.last_child {
@@ -724,7 +755,7 @@ pub(in crate::client::shell) fn render_workspace_rows(
                 buffer,
                 x,
                 y,
-                area.right(),
+                content.right(),
                 prefix,
                 Style::default().fg(palette.overlay0),
             );
@@ -761,10 +792,10 @@ pub(in crate::client::shell) fn render_workspace_rows(
             secondary_style,
             Style::default().fg(palette.overlay1),
             palette,
-            area.right().saturating_sub(2).saturating_sub(x) as usize,
+            content.right().saturating_sub(2).saturating_sub(x) as usize,
         );
         Paragraph::new(Line::from(spans)).render(
-            Rect::new(x, y, area.right().saturating_sub(2).saturating_sub(x), 1),
+            Rect::new(x, y, content.right().saturating_sub(2).saturating_sub(x), 1),
             buffer,
         );
     }

@@ -1390,6 +1390,59 @@ fn expanded_machine_sidebar_applies_space_row_gap_within_each_machine() {
 }
 
 #[test]
+fn expanded_machine_sidebar_numbers_spaces_within_each_machine() {
+    let (mut state, remote_id) = state_with_remote();
+    let add_second_workspace = |snapshot: &mut ClientShellSnapshot| {
+        let mut workspace = snapshot.workspaces[0].clone();
+        workspace.workspace_id = "ws_2".into();
+        workspace.active_tab_id = "tab_2".into();
+        workspace.number = 2;
+        workspace.label = "second-workspace".into();
+        workspace.focused = false;
+        snapshot.workspaces.push(workspace);
+    };
+    let mut local = snapshot();
+    add_second_workspace(&mut local);
+    state.set_snapshot(Box::new(local));
+    let mut remote = snapshot();
+    remote.boot_id = "remote-boot".into();
+    remote.workspaces[0].label = "remote-workspace".into();
+    add_second_workspace(&mut remote);
+    state.set_endpoint_snapshot(&remote_id, Box::new(remote));
+
+    let frame = state.compose(100, 40).expect("combined endpoint frame");
+    let row_text = |rect: Rect| -> String {
+        frame_rows(&frame)[rect.y as usize]
+            .chars()
+            .skip(rect.x as usize)
+            .take(rect.width as usize)
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    };
+    for (endpoint_id, first_label) in [
+        (ClientEndpointId::Local, "client-shell"),
+        (remote_id.clone(), "remote-workspace"),
+    ] {
+        let rows = state
+            .hits
+            .workspaces
+            .iter()
+            .filter(|hit| hit.endpoint_id == endpoint_id)
+            .map(|hit| row_text(hit.rect))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            vec![
+                format!("  1  ○ {first_label}"),
+                "  2  ○ second-workspace".to_string(),
+            ],
+            "{endpoint_id:?}"
+        );
+    }
+}
+
+#[test]
 fn active_workspace_is_the_only_highlight_when_machine_is_expanded() {
     let (mut state, endpoint_id) = state_with_remote();
     assert!(state.activate_endpoint_projection(&endpoint_id));

@@ -1061,6 +1061,12 @@
           ]
         },
         {
+          "key": "ui.show_space_numbers",
+          "type": "boolean",
+          "default": "true",
+          "description": "Number the spaces in the expanded sidebar list from 1. The numbers match the indexed switch_workspace jumps and are display-only; they are never part of the space name."
+        },
+        {
           "key": "ui.sidebar.agents.row_gap",
           "type": "integer",
           "default": "0",
