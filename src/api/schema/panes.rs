@@ -298,10 +298,14 @@ pub enum PaneCopyMotion {
     NextParagraph,
 }
 
+/// Vim-style text objects for copy mode. `word` and `big_word` are inner
+/// objects, so they require `inner` to be true.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PaneCopyTextObjectKind {
     Paragraph,
+    Word,
+    BigWord,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

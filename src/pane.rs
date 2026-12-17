@@ -3472,6 +3472,20 @@ impl PaneRuntime {
         result
     }
 
+    pub(crate) fn word_object_bounds(
+        &self,
+        row: u32,
+        col: u16,
+        big: bool,
+    ) -> Option<(
+        crate::pane::TerminalTextPoint,
+        crate::pane::TerminalTextPoint,
+    )> {
+        let result = self.terminal.word_object_bounds(row, col, big);
+        self.compression.wake();
+        result
+    }
+
     #[cfg(unix)]
     pub fn input_state(&self) -> Option<InputState> {
         self.terminal.input_state()

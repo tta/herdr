@@ -672,6 +672,11 @@ pub(super) enum PendingEndpointKind {
         origin: crate::api::schema::PaneTextPoint,
         session_generation: u64,
     },
+    CopyWord {
+        pane_id: String,
+        origin: crate::api::schema::PaneTextPoint,
+        session_generation: u64,
+    },
     CopySearch {
         pane_id: String,
         origin: crate::api::schema::PaneTextPoint,
@@ -858,6 +863,8 @@ pub(super) struct ClientCopyFind {
 pub(super) enum ClientCopyOperation {
     Motion(crate::api::schema::PaneCopyMotion),
     Paragraph { inner: bool },
+    /// Vim's `iw` (`big` is false) or `iW`.
+    Word { big: bool },
     Search {
         query: String,
         direction: crate::api::schema::PaneCopySearchDirection,

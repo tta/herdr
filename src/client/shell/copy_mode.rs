@@ -377,13 +377,6 @@ impl ClientShellState {
             outcome.repaint = true;
             return true;
         };
-        if command != 'p' {
-            if let Some(copy_mode) = self.copy_mode.as_mut() {
-                copy_mode.object_prompt = None;
-            }
-            outcome.repaint = true;
-            return true;
-        }
         let Some(scope) = self
             .copy_mode
             .as_mut()
@@ -391,7 +384,13 @@ impl ClientShellState {
         else {
             return true;
         };
-        self.request_copy_paragraph(scope == ClientCopyObjectScope::Inner, outcome);
+        // Any other object key closes the prompt without selecting anything.
+        match (scope, command) {
+            (_, 'p') => self.request_copy_paragraph(scope == ClientCopyObjectScope::Inner, outcome),
+            (ClientCopyObjectScope::Inner, 'w') => self.request_copy_word(false, outcome),
+            (ClientCopyObjectScope::Inner, 'W') => self.request_copy_word(true, outcome),
+            _ => {}
+        }
         outcome.repaint = true;
         true
     }
@@ -409,6 +408,15 @@ impl ClientShellState {
         }
         self.copy_operation_queue
             .push_back(ClientCopyOperation::Paragraph { inner });
+        self.dispatch_next_copy_operation(outcome);
+    }
+
+    fn request_copy_word(&mut self, big: bool, outcome: &mut ClientShellInput) {
+        if self.copy_mode.is_none() {
+            return;
+        }
+        self.copy_operation_queue
+            .push_back(ClientCopyOperation::Word { big });
         self.dispatch_next_copy_operation(outcome);
     }
 
@@ -1023,6 +1031,26 @@ impl ClientShellState {
                         session_generation,
                     },
                 ),
+                ClientCopyOperation::Word { big } => (
+                    crate::api::schema::Method::PaneCopyTextObject(
+                        crate::api::schema::PaneCopyTextObjectParams {
+                            pane_id: pane_id.clone(),
+                            cursor: origin,
+                            kind: if big {
+                                crate::api::schema::PaneCopyTextObjectKind::BigWord
+                            } else {
+                                crate::api::schema::PaneCopyTextObjectKind::Word
+                            },
+                            inner: true,
+                            content_revision: Some(copy_mode.content_revision),
+                        },
+                    ),
+                    PendingEndpointKind::CopyWord {
+                        pane_id,
+                        origin,
+                        session_generation,
+                    },
+                ),
                 ClientCopyOperation::Motion(motion) => (
                     crate::api::schema::Method::PaneCopyMotion(
                         crate::api::schema::PaneCopyMotionParams {
@@ -1150,6 +1178,35 @@ impl ClientShellState {
             end_row,
             end_col,
         ));
+        self.reveal_copy_cursor(outcome, false);
+        outcome.repaint = true;
+        true
+    }
+
+    /// Applies a character-wise text object such as `iw`: the anchor is the
+    /// start of the object and the cursor its inclusive end, so later motions
+    /// extend the selection from the anchor.
+    pub(super) fn apply_copy_word(
+        &mut self,
+        pane_id: &str,
+        origin: crate::api::schema::PaneTextPoint,
+        anchor: crate::api::schema::PaneTextPoint,
+        cursor: crate::api::schema::PaneTextPoint,
+        content_revision: u64,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        let Some(copy_mode) = self.copy_mode.as_mut() else {
+            return false;
+        };
+        if copy_mode.pane_id != pane_id
+            || copy_mode.cursor != origin
+            || copy_mode.content_revision != content_revision
+        {
+            return false;
+        }
+        copy_mode.cursor = cursor;
+        copy_mode.selection = Some(ClientCopySelection::Character { anchor });
+        self.sync_copy_selection();
         self.reveal_copy_cursor(outcome, false);
         outcome.repaint = true;
         true

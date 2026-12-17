@@ -540,7 +540,8 @@ impl ClientShellState {
                 | PendingEndpointKind::PaneLinkResolve { .. }
                 | PendingEndpointKind::CopyMotion { .. }
                 | PendingEndpointKind::CopySearch { .. }
-                | PendingEndpointKind::CopyParagraph { .. },
+                | PendingEndpointKind::CopyParagraph { .. }
+                | PendingEndpointKind::CopyWord { .. },
                 Err(_),
             ) => true,
         }

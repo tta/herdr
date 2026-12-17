@@ -425,17 +425,52 @@ impl App {
         {
             return encode_error(id, "stale_content", "pane content changed");
         }
-        let bounds = match params.kind {
+        let (anchor, cursor) = match params.kind {
             crate::api::schema::PaneCopyTextObjectKind::Paragraph => {
-                runtime.paragraph_object_bounds(params.cursor.row, params.inner)
+                let Some((start_row, end_row)) =
+                    runtime.paragraph_object_bounds(params.cursor.row, params.inner)
+                else {
+                    return encode_error(id, "copy_motion_unavailable", "paragraph is unavailable");
+                };
+                (
+                    PaneTextPoint {
+                        row: start_row,
+                        col: 0,
+                    },
+                    PaneTextPoint {
+                        row: end_row,
+                        col: 0,
+                    },
+                )
             }
-        };
-        let Some((start_row, end_row)) = bounds else {
-            return encode_error(
-                id,
-                "copy_motion_unavailable",
-                "paragraph is unavailable",
-            );
+            kind @ (crate::api::schema::PaneCopyTextObjectKind::Word
+            | crate::api::schema::PaneCopyTextObjectKind::BigWord) => {
+                // Words are only available as an inner object (`iw`/`iW`).
+                if !params.inner {
+                    return encode_error(
+                        id,
+                        "copy_motion_unavailable",
+                        "word text object requires inner",
+                    );
+                }
+                let Some((start, end)) = runtime.word_object_bounds(
+                    params.cursor.row,
+                    params.cursor.col,
+                    kind == crate::api::schema::PaneCopyTextObjectKind::BigWord,
+                ) else {
+                    return encode_error(id, "copy_motion_unavailable", "word is unavailable");
+                };
+                (
+                    PaneTextPoint {
+                        row: start.row,
+                        col: start.col,
+                    },
+                    PaneTextPoint {
+                        row: end.row,
+                        col: end.col,
+                    },
+                )
+            }
         };
         let after = runtime.content_seq();
         if params.content_revision.is_some() && after != before {
@@ -445,14 +480,8 @@ impl App {
             id,
             ResponseResult::PaneCopyTextObject {
                 pane_id: params.pane_id,
-                anchor: crate::api::schema::PaneTextPoint {
-                    row: start_row,
-                    col: 0,
-                },
-                cursor: crate::api::schema::PaneTextPoint {
-                    row: end_row,
-                    col: 0,
-                },
+                anchor,
+                cursor,
                 content_revision: after,
             },
         )
@@ -2732,6 +2761,94 @@ mod tests {
                 content_revision: 0,
             }
         );
+    }
+
+    #[tokio::test]
+    async fn api_word_text_objects_report_inclusive_character_ranges() {
+        use crate::api::schema::PaneCopyTextObjectKind;
+
+        // Wire names belong to the published API schema.
+        assert_eq!(
+            serde_json::to_string(&PaneCopyTextObjectKind::Word).unwrap(),
+            "\"word\""
+        );
+        assert_eq!(
+            serde_json::to_string(&PaneCopyTextObjectKind::BigWord).unwrap(),
+            "\"big_word\""
+        );
+
+        let (mut app, public_pane_id) = app_with_test_workspace();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        app.state.insert_test_runtime(
+            pane_id,
+            crate::terminal::TerminalRuntime::test_with_scrollback_bytes(
+                20,
+                5,
+                1000,
+                b"foo.bar baz",
+            ),
+        );
+        let point = |col: u16| PaneTextPoint { row: 0, col };
+        let mut word_object = |cursor: PaneTextPoint, kind: PaneCopyTextObjectKind, inner: bool| {
+            app.handle_pane_copy_text_object(
+                "req".into(),
+                crate::api::schema::PaneCopyTextObjectParams {
+                    pane_id: public_pane_id.clone(),
+                    cursor,
+                    kind,
+                    inner,
+                    content_revision: None,
+                },
+            )
+        };
+        let object =
+            |anchor: PaneTextPoint, cursor: PaneTextPoint| ResponseResult::PaneCopyTextObject {
+                pane_id: public_pane_id.clone(),
+                anchor,
+                cursor,
+                content_revision: 0,
+            };
+
+        // `iw` keeps punctuation runs separate.
+        for (col, start, end) in [
+            (0, 0, 2),
+            (1, 0, 2),
+            (3, 3, 3),
+            (5, 4, 6),
+            (7, 7, 7),
+            (9, 8, 10),
+        ] {
+            let success: SuccessResponse =
+                serde_json::from_str(&word_object(point(col), PaneCopyTextObjectKind::Word, true))
+                    .unwrap();
+            assert_eq!(
+                success.result,
+                object(point(start), point(end)),
+                "iw at {col}"
+            );
+        }
+        // `iW` runs from blank to blank.
+        for (col, start, end) in [(0, 0, 6), (3, 0, 6), (6, 0, 6), (7, 7, 7), (8, 8, 10)] {
+            let success: SuccessResponse = serde_json::from_str(&word_object(
+                point(col),
+                PaneCopyTextObjectKind::BigWord,
+                true,
+            ))
+            .unwrap();
+            assert_eq!(
+                success.result,
+                object(point(start), point(end)),
+                "iW at {col}"
+            );
+        }
+
+        // Words have no "around" object, so the request is refused instead of
+        // silently selecting the inner word.
+        let error: ErrorResponse =
+            serde_json::from_str(&word_object(point(1), PaneCopyTextObjectKind::Word, false))
+                .unwrap();
+        assert_eq!(error.error.code, "copy_motion_unavailable");
+        assert_eq!(error.error.message, "word text object requires inner");
     }
 
     #[tokio::test]

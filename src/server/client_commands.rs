@@ -256,7 +256,7 @@ mod tests {
         );
         assert_eq!(
             actual.remove("pane.copy_text_object").as_deref(),
-            Some("pending")
+            Some("90c18c31e429906c9c19fb6e5e36514422c9ca0a4dc96e11665b76ff26c1671d")
         );
 
         assert_eq!(

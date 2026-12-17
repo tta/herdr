@@ -124,15 +124,26 @@ pub(super) fn render_mode_bar(
             ClientShellMode::Copy => {
                 let copy_mode = copy_mode?;
                 if let Some(scope) = copy_mode.object_prompt {
-                    let marker = match scope {
-                        ClientCopyObjectScope::Around => "a",
-                        ClientCopyObjectScope::Inner => "i",
+                    let (marker, objects): (&str, &[(&str, &str)]) = match scope {
+                        ClientCopyObjectScope::Around => ("a", &[("p", "paragraph")]),
+                        ClientCopyObjectScope::Inner => {
+                            ("i", &[("p", "paragraph"), ("w", "word"), ("W", "WORD")])
+                        }
                     };
                     segments.extend([
                         (" COPY ".to_owned(), mode_style),
                         (" ".to_owned(), base),
                         (marker.to_owned(), key),
-                        (" p paragraph  ".to_owned(), base),
+                    ]);
+                    for (object_key, name) in objects {
+                        segments.extend([
+                            (" ".to_owned(), base),
+                            (object_key.to_string(), key),
+                            (format!(" {name}"), base),
+                        ]);
+                    }
+                    segments.extend([
+                        ("  ".to_owned(), base),
                         ("esc".to_owned(), key),
                         (" cancel".to_owned(), base),
                     ]);

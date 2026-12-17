@@ -138,6 +138,30 @@ pub(crate) fn paragraph_bounds(
     Some((start, end))
 }
 
+/// Atom indexes `[start, end]` of the run around `current`, inclusive.
+///
+/// `class` reports the class of one atom, or `None` at a hard line break,
+/// which ends every run. Vim's `iw` and `iW` text objects are this run.
+pub(crate) fn same_class_run<C: Copy + PartialEq>(
+    len: usize,
+    current: usize,
+    class: impl Fn(usize) -> Option<C>,
+) -> Option<(usize, usize)> {
+    if current >= len {
+        return None;
+    }
+    let current_class = class(current)?;
+    let mut start = current;
+    while start > 0 && class(start - 1) == Some(current_class) {
+        start -= 1;
+    }
+    let mut end = current;
+    while end + 1 < len && class(end + 1) == Some(current_class) {
+        end += 1;
+    }
+    Some((start, end))
+}
+
 pub(crate) fn first_non_blank_col(text: &str) -> Option<u16> {
     let mut col = 0u16;
     for ch in text.chars() {
@@ -259,6 +283,65 @@ mod tests {
         assert_eq!(super::paragraph_bounds(&blank, 0, true), Some((0, 0)));
         assert_eq!(super::paragraph_bounds(&blank, 0, false), Some((0, 2)));
         assert_eq!(super::paragraph_bounds(&blank, 3, false), Some((3, 4)));
+    }
+
+    #[test]
+    fn same_class_run_expands_to_the_whole_run_and_stops_at_line_breaks() {
+        // "foo.bar baz": W = word, S = separator, space = whitespace,
+        // None = hard line break.
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum Class {
+            W,
+            S,
+            Space,
+        }
+        let atoms = [
+            Some(Class::W),
+            Some(Class::W),
+            Some(Class::W),
+            Some(Class::S),
+            Some(Class::W),
+            Some(Class::W),
+            Some(Class::W),
+            Some(Class::Space),
+            Some(Class::W),
+            Some(Class::W),
+            Some(Class::W),
+            None,
+        ];
+        let run = |current: usize| super::same_class_run(atoms.len(), current, |i| atoms[i]);
+
+        // The middle and both edges of a run select the same range.
+        for current in [0, 1, 2] {
+            assert_eq!(run(current), Some((0, 2)));
+        }
+        assert_eq!(run(3), Some((3, 3)));
+        for current in [4, 5, 6] {
+            assert_eq!(run(current), Some((4, 6)));
+        }
+        // Whitespace stops at the line break instead of joining the next line.
+        assert_eq!(run(7), Some((7, 7)));
+
+        // A line break is never part of a run and cannot be the cursor.
+        assert_eq!(run(atoms.len() - 1), None);
+        assert_eq!(run(atoms.len()), None);
+    }
+
+    #[test]
+    fn same_class_run_folds_classes_through_the_class_lookup() {
+        // `iW` treats every non-blank class alike, so "f.o." is one object.
+        let classes = [Some(2), Some(1), Some(2), Some(1), Some(0), Some(2)];
+        let word = |current: usize| super::same_class_run(classes.len(), current, |i| classes[i]);
+        let big_word = |current: usize| {
+            super::same_class_run(classes.len(), current, |i| {
+                classes[i].map(|class| usize::from(class != 0))
+            })
+        };
+
+        assert_eq!(word(1), Some((1, 1)));
+        assert_eq!(big_word(1), Some((0, 3)));
+        assert_eq!(big_word(2), Some((0, 3)));
+        assert_eq!(big_word(5), Some((5, 5)));
     }
 
     #[test]

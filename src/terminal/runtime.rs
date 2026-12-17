@@ -327,6 +327,18 @@ impl TerminalRuntime {
         self.0.paragraph_object_bounds(row, inner)
     }
 
+    pub(crate) fn word_object_bounds(
+        &self,
+        row: u32,
+        col: u16,
+        big: bool,
+    ) -> Option<(
+        crate::pane::TerminalTextPoint,
+        crate::pane::TerminalTextPoint,
+    )> {
+        self.0.word_object_bounds(row, col, big)
+    }
+
     pub fn bracketed_paste_enabled(&self) -> bool {
         self.0.bracketed_paste_enabled()
     }

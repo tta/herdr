@@ -374,6 +374,48 @@ impl PaneTerminal {
         }
     }
 
+    /// Vim's `iw` (`big` is false) or `iW` around a cursor: the inclusive
+    /// start and end cells of the word, separator run, or whitespace run.
+    pub(crate) fn word_object_bounds(
+        &self,
+        row: u32,
+        col: u16,
+        big: bool,
+    ) -> Option<(TerminalTextPoint, TerminalTextPoint)> {
+        let core = self.ghostty.core.lock().ok()?;
+        let cols = core.terminal.cols().ok()?;
+        let total_rows = core.terminal.total_rows().ok()?;
+        let row = usize::try_from(row).ok()?;
+        if row >= total_rows {
+            return None;
+        }
+
+        // A word may span many soft-wrapped rows, so widen the window until it
+        // holds the whole logical line; a partial line would cut the word.
+        let mut window_rows = 64usize;
+        loop {
+            let start_row = row.saturating_sub(window_rows.saturating_sub(1));
+            let end_row = row.saturating_add(window_rows).min(total_rows);
+            let rows = core
+                .terminal
+                .screen_text_rows_range(start_row, end_row)
+                .ok()?;
+            if rows.len() != end_row.saturating_sub(start_row) {
+                return None;
+            }
+            let clipped_top =
+                rows.first().is_some_and(|row| row.wrap_continuation) && start_row > 0;
+            let clipped_bottom =
+                rows.last().is_some_and(|row| row.soft_wrapped) && end_row < total_rows;
+            if !clipped_top && !clipped_bottom {
+                let buffer =
+                    RetainedTextBuffer::new_words(cols, rows, u32::try_from(start_row).ok()?);
+                return buffer.inner_word(u32::try_from(row).ok()?, col, big);
+            }
+            window_rows = window_rows.saturating_mul(2).min(total_rows);
+        }
+    }
+
     pub(crate) fn dimensions(&self) -> Option<(u16, u16)> {
         let core = self.ghostty.core.lock().ok()?;
         Some((core.terminal.cols().ok()?, core.terminal.rows().ok()?))
@@ -971,16 +1013,22 @@ impl RetainedTextBuffer {
         }
     }
 
+    /// Index of the atom under a cursor column, which may be either half of
+    /// a wide glyph.
+    fn atom_at(&self, row: u32, col: u16) -> Option<usize> {
+        self.atoms.iter().position(|atom| {
+            atom.point
+                .is_some_and(|point| point.row == row && col >= point.col && col <= atom.end_col)
+        })
+    }
+
     fn word_motion(
         &self,
         row: u32,
         col: u16,
         motion: TerminalWordMotion,
     ) -> Option<TerminalTextPoint> {
-        let current = self.atoms.iter().position(|atom| {
-            atom.point
-                .is_some_and(|point| point.row == row && col >= point.col && col <= atom.end_col)
-        })?;
+        let current = self.atom_at(row, col)?;
         match motion {
             TerminalWordMotion::NextStart => self.next_word_start(current),
             TerminalWordMotion::PreviousStart => self.previous_word_start(current),
@@ -1127,6 +1175,37 @@ impl RetainedTextBuffer {
             index += 1;
         }
         None
+    }
+
+    /// Vim's `iw` (`big` is false) or `iW`: the run of same-class atoms around
+    /// the cursor, from its first cell to the last cell of its last glyph.
+    fn inner_word(
+        &self,
+        row: u32,
+        col: u16,
+        big: bool,
+    ) -> Option<(TerminalTextPoint, TerminalTextPoint)> {
+        let current = self.atom_at(row, col)?;
+        let class = |index: usize| {
+            let atom = self.atoms.get(index)?;
+            // A hard line break ends every run.
+            atom.point?;
+            Some(match atom.class {
+                TextClass::Whitespace => TextClass::Whitespace,
+                _ if big => TextClass::Word,
+                class => class,
+            })
+        };
+        let (first, last) = crate::copy_mode::same_class_run(self.atoms.len(), current, class)?;
+        let start = self.atoms[first].point?;
+        let end = self.atoms[last].point?;
+        Some((
+            start,
+            TerminalTextPoint {
+                row: end.row,
+                col: self.atoms[last].end_col,
+            },
+        ))
     }
 
     fn previous_point(&self, mut index: usize) -> Option<TerminalTextPoint> {
@@ -4070,6 +4149,138 @@ mod tests {
         assert_eq!(
             buffer.word_motion(0, 4, TerminalWordMotion::NextBigEnd),
             Some(TerminalTextPoint { row: 2, col: 2 })
+        );
+    }
+
+    #[test]
+    fn retained_text_inner_word_selects_whole_class_runs() {
+        let buffer = RetainedTextBuffer::new(
+            20,
+            vec![text_row(
+                "foo.bar baz".chars().map(|ch| text_cell(&ch.to_string())),
+                false,
+            )],
+        );
+        let range = |start: u16, end: u16| {
+            Some((
+                TerminalTextPoint { row: 0, col: start },
+                TerminalTextPoint { row: 0, col: end },
+            ))
+        };
+
+        // `iw` selects the word, the punctuation run, or the single blank.
+        for col in [0, 1, 2] {
+            assert_eq!(buffer.inner_word(0, col, false), range(0, 2));
+        }
+        assert_eq!(buffer.inner_word(0, 3, false), range(3, 3));
+        for col in [4, 5, 6] {
+            assert_eq!(buffer.inner_word(0, col, false), range(4, 6));
+        }
+        assert_eq!(buffer.inner_word(0, 7, false), range(7, 7));
+        for col in [8, 9, 10] {
+            assert_eq!(buffer.inner_word(0, col, false), range(8, 10));
+        }
+
+        // `iW` treats punctuation as part of the word.
+        for col in [0, 3, 6] {
+            assert_eq!(buffer.inner_word(0, col, true), range(0, 6));
+        }
+        assert_eq!(buffer.inner_word(0, 7, true), range(7, 7));
+        assert_eq!(buffer.inner_word(0, 8, true), range(8, 10));
+    }
+
+    #[test]
+    fn retained_text_inner_word_covers_both_halves_of_a_wide_glyph() {
+        let mut cells = vec![text_cell(".")];
+        cells.extend(wide_text_cells("界"));
+        cells.push(text_cell("."));
+        let buffer = RetainedTextBuffer::new(4, vec![text_row(cells, false)]);
+        let glyph = Some((
+            TerminalTextPoint { row: 0, col: 1 },
+            TerminalTextPoint { row: 0, col: 2 },
+        ));
+        let dot = |col: u16| {
+            Some((
+                TerminalTextPoint { row: 0, col },
+                TerminalTextPoint { row: 0, col },
+            ))
+        };
+
+        // The cursor may sit on the spacer half of the glyph.
+        for col in [1, 2] {
+            assert_eq!(buffer.inner_word(0, col, false), glyph);
+        }
+        assert_eq!(buffer.inner_word(0, 0, false), dot(0));
+        assert_eq!(buffer.inner_word(0, 3, false), dot(3));
+    }
+
+    #[test]
+    fn retained_text_inner_word_stops_whitespace_at_hard_line_breaks() {
+        let buffer = RetainedTextBuffer::new(
+            6,
+            vec![
+                text_row("foo   ".chars().map(|ch| text_cell(&ch.to_string())), false),
+                text_row("  bar ".chars().map(|ch| text_cell(&ch.to_string())), false),
+            ],
+        );
+
+        // Trailing blanks end at the line break instead of joining the indent below.
+        assert_eq!(
+            buffer.inner_word(0, 3, false),
+            Some((
+                TerminalTextPoint { row: 0, col: 3 },
+                TerminalTextPoint { row: 0, col: 5 }
+            ))
+        );
+        for col in [0, 1] {
+            assert_eq!(
+                buffer.inner_word(1, col, false),
+                Some((
+                    TerminalTextPoint { row: 1, col: 0 },
+                    TerminalTextPoint { row: 1, col: 1 }
+                ))
+            );
+        }
+        // No atom sits under a column past the row's cells.
+        assert_eq!(buffer.inner_word(1, 6, false), None);
+    }
+
+    #[test]
+    fn retained_text_inner_word_continues_through_soft_wraps() {
+        let mut continuation = text_row("d e".chars().map(|ch| text_cell(&ch.to_string())), false);
+        continuation.wrap_continuation = true;
+        let buffer = RetainedTextBuffer::new(
+            3,
+            vec![
+                text_row("ab c".chars().map(|ch| text_cell(&ch.to_string())), true),
+                continuation,
+            ],
+        );
+        let split_word = Some((
+            TerminalTextPoint { row: 0, col: 3 },
+            TerminalTextPoint { row: 1, col: 0 },
+        ));
+
+        // "c" and "d" form one word that the wrap divides.
+        assert_eq!(buffer.inner_word(0, 3, false), split_word);
+        assert_eq!(buffer.inner_word(1, 0, false), split_word);
+    }
+
+    #[test]
+    fn live_terminal_inner_word_spans_a_long_soft_wrap() {
+        let (tx, _rx) = mpsc::channel(4);
+        let mut terminal = crate::ghostty::Terminal::new(2, 3, 1000).unwrap();
+        terminal.write("a".repeat(300).as_bytes());
+        let pane = PaneTerminal::new(GhosttyPaneTerminal::new(terminal, tx).unwrap());
+
+        // 300 columns fill 150 two-column rows, past the first read window, so
+        // the object reaches back from row 100 to the start of the word.
+        assert_eq!(
+            pane.word_object_bounds(100, 1, false),
+            Some((
+                TerminalTextPoint { row: 0, col: 0 },
+                TerminalTextPoint { row: 149, col: 1 }
+            ))
         );
     }
 

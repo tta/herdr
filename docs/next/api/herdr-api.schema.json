@@ -2550,6 +2550,46 @@
           ],
           "type": "object"
         },
+        "PaneCopyTextObjectKind": {
+          "description": "Vim-style text objects for copy mode. `word` and `big_word` are inner\nobjects, so they require `inner` to be true.",
+          "enum": [
+            "paragraph",
+            "word",
+            "big_word"
+          ],
+          "type": "string"
+        },
+        "PaneCopyTextObjectParams": {
+          "properties": {
+            "content_revision": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "cursor": {
+              "$ref": "#/schemas/request/$defs/PaneTextPoint"
+            },
+            "inner": {
+              "type": "boolean"
+            },
+            "kind": {
+              "$ref": "#/schemas/request/$defs/PaneCopyTextObjectKind"
+            },
+            "pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "cursor",
+            "kind",
+            "inner"
+          ],
+          "type": "object"
+        },
         "PaneCurrentParams": {
           "properties": {
             "caller_pane_id": {
@@ -5729,6 +5769,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/PaneCopySearchParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.copy_text_object",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneCopyTextObjectParams"
             }
           },
           "required": [
@@ -9839,6 +9895,36 @@
               "required": [
                 "type",
                 "pane_id",
+                "cursor",
+                "content_revision"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "anchor": {
+                  "$ref": "#/schemas/success_response/$defs/PaneTextPoint"
+                },
+                "content_revision": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "cursor": {
+                  "$ref": "#/schemas/success_response/$defs/PaneTextPoint"
+                },
+                "pane_id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "pane_copy_text_object",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "pane_id",
+                "anchor",
                 "cursor",
                 "content_revision"
               ],

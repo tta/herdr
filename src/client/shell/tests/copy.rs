@@ -938,6 +938,283 @@ fn copy_mode_vap_selects_the_paragraph_from_the_endpoint() {
         .is_some_and(|mode| mode.object_prompt.is_none()));
 }
 
+/// Copy mode over the small test pane, entered the way `prefix+[` enters it.
+fn copy_mode_with_endpoint() -> (ClientShellState, crate::api::schema::PaneTextPoint) {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    let mut pane_surface = surface();
+    pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+        offset_from_bottom: 0,
+        max_offset_from_bottom: 0,
+        viewport_rows: 2,
+    });
+    state.set_pane_surface(pane_surface);
+    state.compose(106, 20).expect("composed frame");
+    let mut enter = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::CopyMode),
+        &mut enter,
+    );
+    let origin = state.copy_mode.as_ref().expect("copy mode").cursor;
+    (state, origin)
+}
+
+fn copy_key(
+    state: &mut ClientShellState,
+    key: KeyCode,
+    modifiers: KeyModifiers,
+) -> ClientShellInput {
+    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        key, modifiers,
+    ))])
+}
+
+fn copy_object_request(
+    outcome: &ClientShellInput,
+) -> (crate::api::schema::PaneCopyTextObjectParams, String) {
+    let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+        panic!("text object should use endpoint semantics");
+    };
+    let crate::api::schema::Method::PaneCopyTextObject(params) = &request.method else {
+        panic!("expected a copy text object request");
+    };
+    (params.clone(), request.id.clone())
+}
+
+fn copy_word_result(
+    anchor: crate::api::schema::PaneTextPoint,
+    cursor: crate::api::schema::PaneTextPoint,
+) -> Result<crate::api::schema::ResponseResult, ClientShellEndpointError> {
+    Ok(crate::api::schema::ResponseResult::PaneCopyTextObject {
+        pane_id: "pane_1".into(),
+        anchor,
+        cursor,
+        content_revision: 0,
+    })
+}
+
+#[test]
+fn copy_mode_viw_selects_the_word_from_the_endpoint() {
+    let (mut state, origin) = copy_mode_with_endpoint();
+    let point = |row: u32, col: u16| crate::api::schema::PaneTextPoint { row, col };
+
+    copy_key(&mut state, KeyCode::Char('v'), KeyModifiers::empty());
+    copy_key(&mut state, KeyCode::Char('i'), KeyModifiers::empty());
+    assert_eq!(
+        state.copy_mode.as_ref().and_then(|mode| mode.object_prompt),
+        Some(ClientCopyObjectScope::Inner)
+    );
+    let outcome = copy_key(&mut state, KeyCode::Char('w'), KeyModifiers::empty());
+    let (params, request_id) = copy_object_request(&outcome);
+    assert_eq!(params.cursor, origin);
+    assert_eq!(
+        params.kind,
+        crate::api::schema::PaneCopyTextObjectKind::Word
+    );
+    assert!(params.inner);
+
+    let (repaint, actions) = state.handle_endpoint_result(
+        "boot-1",
+        &request_id,
+        copy_word_result(point(4, 2), point(4, 7)),
+    );
+    assert!(repaint);
+    assert!(actions.is_empty());
+    assert_eq!(
+        state
+            .copy_mode
+            .as_ref()
+            .map(|mode| (mode.cursor, mode.selection)),
+        Some((
+            point(4, 7),
+            Some(ClientCopySelection::Character {
+                anchor: point(4, 2)
+            })
+        ))
+    );
+    assert!(state.selection.as_ref().is_some_and(|selection| {
+        let (start, end) = selection.ordered_cells();
+        start == (4, 2) && end == (4, 7)
+    }));
+    assert!(state
+        .copy_mode
+        .as_ref()
+        .is_some_and(|mode| mode.object_prompt.is_none()));
+    assert_eq!(state.mode, ClientShellMode::Copy);
+}
+
+#[test]
+fn copy_mode_shift_w_after_i_selects_big_words() {
+    let (mut state, origin) = copy_mode_with_endpoint();
+
+    copy_key(&mut state, KeyCode::Char('i'), KeyModifiers::empty());
+    let outcome = copy_key(&mut state, KeyCode::Char('W'), KeyModifiers::SHIFT);
+    let (params, _) = copy_object_request(&outcome);
+    assert_eq!(params.cursor, origin);
+    assert_eq!(
+        params.kind,
+        crate::api::schema::PaneCopyTextObjectKind::BigWord
+    );
+    assert!(params.inner);
+}
+
+#[test]
+fn copy_mode_aw_closes_the_prompt_without_selecting() {
+    let (mut state, _origin) = copy_mode_with_endpoint();
+
+    copy_key(&mut state, KeyCode::Char('a'), KeyModifiers::empty());
+    assert_eq!(
+        state.copy_mode.as_ref().and_then(|mode| mode.object_prompt),
+        Some(ClientCopyObjectScope::Around)
+    );
+    // Words have no "around" object, so `w` is not accepted after `a`.
+    let outcome = copy_key(&mut state, KeyCode::Char('w'), KeyModifiers::empty());
+    assert!(outcome.actions.is_empty() && outcome.requests.is_empty());
+    assert!(outcome.repaint);
+    assert!(state
+        .copy_mode
+        .as_ref()
+        .is_some_and(|mode| mode.object_prompt.is_none() && mode.selection.is_none()));
+    assert!(state.selection.is_none());
+}
+
+#[test]
+fn copy_mode_object_prompt_lists_the_objects_for_its_scope() {
+    let bar = |state: &mut ClientShellState| {
+        let frame = state.compose(106, 20).expect("composed frame");
+        frame_rows(&frame)
+            .into_iter()
+            .find_map(|row| row.contains(" COPY ").then_some(row.trim_end().to_owned()))
+            .expect("copy mode bar")
+    };
+
+    let (mut state, _origin) = copy_mode_with_endpoint();
+    copy_key(&mut state, KeyCode::Char('i'), KeyModifiers::empty());
+    assert!(bar(&mut state).contains(" COPY  i p paragraph w word W WORD  esc cancel"));
+
+    let (mut state, _origin) = copy_mode_with_endpoint();
+    copy_key(&mut state, KeyCode::Char('a'), KeyModifiers::empty());
+    assert!(bar(&mut state).contains(" COPY  a p paragraph  esc cancel"));
+}
+
+#[test]
+fn copy_mode_motions_extend_a_word_selection_from_its_anchor() {
+    use crate::api::schema::{Method, PaneCopyMotion, PaneCopyMotionParams};
+
+    let (mut state, _origin) = copy_mode_with_endpoint();
+    let point = |row: u32, col: u16| crate::api::schema::PaneTextPoint { row, col };
+
+    copy_key(&mut state, KeyCode::Char('i'), KeyModifiers::empty());
+    let (_, request_id) = copy_object_request(&copy_key(
+        &mut state,
+        KeyCode::Char('w'),
+        KeyModifiers::empty(),
+    ));
+    state.handle_endpoint_result(
+        "boot-1",
+        &request_id,
+        copy_word_result(point(4, 2), point(4, 7)),
+    );
+
+    // `e` continues from the word's end, and the selection keeps its anchor.
+    let outcome = copy_key(&mut state, KeyCode::Char('e'), KeyModifiers::empty());
+    let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+        panic!("expected a copy motion request");
+    };
+    assert_eq!(
+        request.method,
+        Method::PaneCopyMotion(PaneCopyMotionParams {
+            pane_id: "pane_1".into(),
+            cursor: point(4, 7),
+            motion: PaneCopyMotion::NextWordEnd,
+            content_revision: Some(0),
+        })
+    );
+    let request_id = request.id.clone();
+    state.handle_endpoint_result(
+        "boot-1",
+        &request_id,
+        Ok(crate::api::schema::ResponseResult::PaneCopyMotion {
+            pane_id: "pane_1".into(),
+            cursor: point(4, 9),
+            content_revision: 0,
+        }),
+    );
+    assert!(state.selection.as_ref().is_some_and(|selection| {
+        let (start, end) = selection.ordered_cells();
+        start == (4, 2) && end == (4, 9)
+    }));
+    assert_eq!(state.mode, ClientShellMode::Copy);
+}
+
+#[test]
+fn copy_mode_viw_ignores_a_result_for_a_moved_cursor() {
+    let (mut state, _origin) = copy_mode_with_endpoint();
+    let point = |row: u32, col: u16| crate::api::schema::PaneTextPoint { row, col };
+
+    copy_key(&mut state, KeyCode::Char('i'), KeyModifiers::empty());
+    let (_, request_id) = copy_object_request(&copy_key(
+        &mut state,
+        KeyCode::Char('w'),
+        KeyModifiers::empty(),
+    ));
+    state.copy_mode.as_mut().expect("copy mode").cursor.col += 1;
+
+    let (repaint, _) = state.handle_endpoint_result(
+        "boot-1",
+        &request_id,
+        copy_word_result(point(4, 2), point(4, 7)),
+    );
+
+    assert!(!repaint);
+    assert!(state.selection.is_none());
+    assert!(state
+        .copy_mode
+        .as_ref()
+        .is_some_and(|mode| mode.selection.is_none()));
+}
+
+#[test]
+fn copy_mode_viw_survives_a_server_without_word_objects() {
+    use crate::api::schema::PaneCopyTextObjectKind;
+
+    let (mut state, origin) = copy_mode_with_endpoint();
+
+    copy_key(&mut state, KeyCode::Char('i'), KeyModifiers::empty());
+    let (_, request_id) = copy_object_request(&copy_key(
+        &mut state,
+        KeyCode::Char('w'),
+        KeyModifiers::empty(),
+    ));
+    // An older server rejects the unknown `word` kind.
+    let (_, actions) = state.handle_endpoint_result(
+        "boot-1",
+        &request_id,
+        Err(ClientShellEndpointError {
+            code: Some("invalid_params".into()),
+            message: "unknown variant `word`".into(),
+        }),
+    );
+    assert!(actions.is_empty());
+    assert!(state.selection.is_none());
+    assert_eq!(state.mode, ClientShellMode::Copy);
+    assert!(!state.copy_operation_in_flight);
+    assert!(state
+        .copy_mode
+        .as_ref()
+        .is_some_and(|mode| mode.selection.is_none() && mode.cursor == origin));
+
+    // The pipeline is free again, so paragraph objects keep working.
+    copy_key(&mut state, KeyCode::Char('i'), KeyModifiers::empty());
+    let (params, _) = copy_object_request(&copy_key(
+        &mut state,
+        KeyCode::Char('p'),
+        KeyModifiers::empty(),
+    ));
+    assert_eq!(params.kind, PaneCopyTextObjectKind::Paragraph);
+    assert!(params.inner);
+}
+
 #[test]
 fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
