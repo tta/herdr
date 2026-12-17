@@ -785,6 +785,10 @@ fn reserve_navigate_runtime_keys(registry: &mut BindingRegistry) {
         (KeyCode::Tab, KeyModifiers::SHIFT),
         (KeyCode::Left, KeyModifiers::empty()),
         (KeyCode::Right, KeyModifiers::empty()),
+        // Up and down are reserved for navigate_workspace_up/down, which may
+        // claim them explicitly; every other navigate action is refused.
+        (KeyCode::Up, KeyModifiers::empty()),
+        (KeyCode::Down, KeyModifiers::empty()),
     ] {
         registry.reserve_direct(combo, "navigate reserved keys", BindingSource::Default);
     }
@@ -1063,14 +1067,25 @@ fn reject_navigate_binding(
     }
 
     if let Some(first_binding) = registry.conflict(binding) {
-        if source == BindingSource::Default && first_binding.source == BindingSource::User {
+        // Up and down are reserved because they always move the workspace
+        // selection; the two workspace fields may still bind them explicitly.
+        let combo = normalize_key_combo(binding.trigger.combo());
+        let workspace_arrow_alias = first_binding.field == "navigate reserved keys"
+            && matches!(
+                field,
+                "keys.navigate_workspace_up" | "keys.navigate_workspace_down"
+            )
+            && matches!(combo, (KeyCode::Up | KeyCode::Down, KeyModifiers::NONE));
+        if !workspace_arrow_alias {
+            if source == BindingSource::Default && first_binding.source == BindingSource::User {
+                return true;
+            }
+            let first_field = &first_binding.field;
+            let diag = format!("{}: kept {first_field}, disabled {field}", binding.label);
+            warn!(message = %diag, "config diagnostic");
+            diagnostics.push(diag);
             return true;
         }
-        let first_field = &first_binding.field;
-        let diag = format!("{}: kept {first_field}, disabled {field}", binding.label);
-        warn!(message = %diag, "config diagnostic");
-        diagnostics.push(diag);
-        return true;
     }
 
     false
@@ -2083,6 +2098,151 @@ navigate_pane_down = "ctrl+\u00f6"
         // German layout: "\u{f6}" on the physical `;` key.
         let key = crate::input::parse_terminal_key_sequence("\x1b[246::59;5u").unwrap();
         assert!(keybinds.navigate.pane_down.matches_direct_key(&key));
+    }
+
+    #[test]
+    fn navigate_defaults_move_spaces_with_jk_and_leave_pane_movement_to_prefix_bindings() {
+        let keybinds = Config::default().keybinds();
+        let plain =
+            |character: char| TerminalKey::new(KeyCode::Char(character), KeyModifiers::empty());
+
+        assert!(keybinds
+            .navigate
+            .workspace_up
+            .matches_direct_key(&plain('k')));
+        assert!(keybinds
+            .navigate
+            .workspace_down
+            .matches_direct_key(&plain('j')));
+        assert!(Config::default()
+            .collect_diagnostics()
+            .iter()
+            .all(|diag| !diag.contains("keys.navigate_workspace")));
+        for pane in [
+            &keybinds.navigate.pane_left,
+            &keybinds.navigate.pane_down,
+            &keybinds.navigate.pane_up,
+            &keybinds.navigate.pane_right,
+        ] {
+            assert!(pane.bindings.is_empty());
+        }
+        assert!(keybinds.focus_pane_down.matches_prefix_key(&plain('j')));
+        assert!(keybinds.focus_pane_up.matches_prefix_key(&plain('k')));
+    }
+
+    #[test]
+    fn navigate_bindings_reserve_arrows_for_workspace_movement() {
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+navigate_workspace_up = ["k", "up"]
+navigate_workspace_down = ["j", "down"]
+navigate_pane_down = "down"
+navigate_pane_up = "up"
+navigate_pane_left = "left"
+navigate_pane_right = "right"
+"#,
+        )
+        .unwrap();
+        let keybinds = config.keybinds();
+        let diagnostics = config.collect_diagnostics();
+
+        for (bindings, combos) in [
+            (
+                &keybinds.navigate.workspace_up,
+                [
+                    (KeyCode::Char('k'), KeyModifiers::empty()),
+                    (KeyCode::Up, KeyModifiers::empty()),
+                ],
+            ),
+            (
+                &keybinds.navigate.workspace_down,
+                [
+                    (KeyCode::Char('j'), KeyModifiers::empty()),
+                    (KeyCode::Down, KeyModifiers::empty()),
+                ],
+            ),
+        ] {
+            for (code, modifiers) in combos {
+                assert!(bindings.matches_direct_key(&TerminalKey::new(code, modifiers)));
+            }
+        }
+        for (bindings, disabled, kept) in [
+            (
+                &keybinds.navigate.pane_down,
+                "keys.navigate_pane_down",
+                "keys.navigate_workspace_down",
+            ),
+            (
+                &keybinds.navigate.pane_up,
+                "keys.navigate_pane_up",
+                "keys.navigate_workspace_up",
+            ),
+            (
+                &keybinds.navigate.pane_left,
+                "keys.navigate_pane_left",
+                "navigate reserved keys",
+            ),
+            (
+                &keybinds.navigate.pane_right,
+                "keys.navigate_pane_right",
+                "navigate reserved keys",
+            ),
+        ] {
+            assert!(bindings.bindings.is_empty(), "{disabled}");
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|diag| diag.contains(&format!("kept {kept}, disabled {disabled}"))),
+                "{disabled}: {diagnostics:?}"
+            );
+        }
+        assert_eq!(diagnostics.len(), 4, "{diagnostics:?}");
+    }
+
+    #[test]
+    fn navigate_pane_bindings_cannot_claim_the_workspace_arrow_keys() {
+        // The alias always handles Up/Down first, so such a binding could never
+        // fire; it is refused with a diagnostic instead of being accepted.
+        for (field, code) in [
+            ("navigate_pane_down", KeyCode::Down),
+            ("navigate_pane_up", KeyCode::Up),
+            ("navigate_pane_left", KeyCode::Down),
+            ("navigate_pane_right", KeyCode::Up),
+        ] {
+            let key = match code {
+                KeyCode::Up => "up",
+                KeyCode::Down => "down",
+                _ => unreachable!(),
+            };
+            let config: Config = toml::from_str(&format!("[keys]\n{field} = \"{key}\"\n")).unwrap();
+            let keybinds = config.keybinds();
+            let bindings = match field {
+                "navigate_pane_down" => &keybinds.navigate.pane_down,
+                "navigate_pane_up" => &keybinds.navigate.pane_up,
+                "navigate_pane_left" => &keybinds.navigate.pane_left,
+                "navigate_pane_right" => &keybinds.navigate.pane_right,
+                _ => unreachable!(),
+            };
+            assert!(bindings.bindings.is_empty(), "{field}");
+            assert!(
+                config
+                    .collect_diagnostics()
+                    .iter()
+                    .any(|diag| diag.contains("navigate reserved keys")
+                        && diag.contains(&format!("disabled keys.{field}"))),
+                "{field}"
+            );
+            // The default j/k space movement is unaffected.
+            assert!(keybinds
+                .navigate
+                .workspace_down
+                .matches_direct_key(&TerminalKey::new(KeyCode::Char('j'), KeyModifiers::empty())));
+            assert!(keybinds
+                .navigate
+                .workspace_up
+                .matches_direct_key(&TerminalKey::new(KeyCode::Char('k'), KeyModifiers::empty())));
+        }
     }
 
     #[test]

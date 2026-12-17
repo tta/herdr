@@ -784,6 +784,22 @@ impl ClientShellState {
             outcome.repaint = true;
             return;
         }
+        // Up and down always move the space selection, like left and right for panes.
+        if key.modifiers.is_empty() {
+            match key.code {
+                KeyCode::Up => {
+                    self.move_navigate_workspace(-1);
+                    outcome.repaint = true;
+                    return;
+                }
+                KeyCode::Down => {
+                    self.move_navigate_workspace(1);
+                    outcome.repaint = true;
+                    return;
+                }
+                _ => {}
+            }
+        }
 
         let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
         if code == KeyCode::Enter && modifiers.is_empty() {

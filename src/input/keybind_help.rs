@@ -42,6 +42,21 @@ fn binding_label(bindings: &ActionKeybinds) -> String {
     bindings.label().unwrap_or_else(|| "unset".to_owned())
 }
 
+/// Labels of the navigate bindings that are set, in the given order.
+fn navigate_labels(bindings: &[&ActionKeybinds]) -> Vec<String> {
+    bindings
+        .iter()
+        .filter_map(|bindings| bindings.label())
+        .collect()
+}
+
+/// Joins the set navigate bindings with the always-active arrow aliases.
+fn navigate_alias_label(bindings: &[&ActionKeybinds], aliases: &[&str]) -> String {
+    let mut parts = navigate_labels(bindings);
+    parts.extend(aliases.iter().map(|alias| (*alias).to_string()));
+    parts.join(" / ")
+}
+
 fn indexed_label(bindings: &[IndexedKeybind]) -> String {
     if bindings.is_empty() {
         return "unset".to_owned();
@@ -96,20 +111,24 @@ pub(crate) fn keybind_help_groups(
             vec![
                 entry("esc", "back"),
                 entry(
-                    format!(
-                        "{} / {}",
-                        binding_label(&keybinds.navigate.workspace_up),
-                        binding_label(&keybinds.navigate.workspace_down)
+                    navigate_alias_label(
+                        &[
+                            &keybinds.navigate.workspace_up,
+                            &keybinds.navigate.workspace_down,
+                        ],
+                        &["up", "down"],
                     ),
                     "workspace list",
                 ),
                 entry(
-                    format!(
-                        "{} / {} / {} / {} / left / right",
-                        binding_label(&keybinds.navigate.pane_left),
-                        binding_label(&keybinds.navigate.pane_down),
-                        binding_label(&keybinds.navigate.pane_up),
-                        binding_label(&keybinds.navigate.pane_right)
+                    navigate_alias_label(
+                        &[
+                            &keybinds.navigate.pane_left,
+                            &keybinds.navigate.pane_down,
+                            &keybinds.navigate.pane_up,
+                            &keybinds.navigate.pane_right,
+                        ],
+                        &["left", "right"],
                     ),
                     "move focus",
                 ),
@@ -287,6 +306,34 @@ mod tests {
         ] {
             assert_eq!(keybind_help_text_char(&parse(bytes)), want, "{bytes:?}");
         }
+    }
+
+    #[test]
+    fn navigate_rows_list_bound_keys_and_permanent_arrow_aliases() {
+        let entry_for = |config: &crate::config::Config, label: &str| {
+            keybind_help_groups(&config.keybinds(), &config.prefix_keys())
+                .into_iter()
+                .flat_map(|(_, entries)| entries)
+                .find(|(_, name)| name == label)
+                .map(|(keys, _)| keys)
+                .unwrap_or_else(|| panic!("help entry {label:?}"))
+        };
+
+        let defaults = crate::config::Config::default();
+        assert_eq!(entry_for(&defaults, "workspace list"), "k / j / up / down");
+        assert_eq!(entry_for(&defaults, "move focus"), "left / right");
+
+        // User bindings appear, and the arrow aliases are never dropped.
+        let config: crate::config::Config = toml::from_str(
+            r#"
+[keys]
+navigate_workspace_up = "n"
+navigate_pane_down = "ctrl+j"
+"#,
+        )
+        .unwrap();
+        assert_eq!(entry_for(&config, "workspace list"), "n / j / up / down");
+        assert_eq!(entry_for(&config, "move focus"), "ctrl+j / left / right");
     }
 
     #[test]

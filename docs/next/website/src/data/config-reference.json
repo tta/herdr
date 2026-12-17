@@ -550,38 +550,38 @@
         {
           "key": "keys.navigate_workspace_up",
           "type": "keybinding",
-          "default": "\"up\"",
-          "description": "Move workspace selection up in navigate mode."
+          "default": "\"k\"",
+          "description": "Move workspace selection up in navigate mode. Up arrow is always an alias."
         },
         {
           "key": "keys.navigate_workspace_down",
           "type": "keybinding",
-          "default": "\"down\"",
-          "description": "Move workspace selection down in navigate mode."
+          "default": "\"j\"",
+          "description": "Move workspace selection down in navigate mode. Down arrow is always an alias."
         },
         {
           "key": "keys.navigate_pane_left",
           "type": "keybinding",
-          "default": "\"h\"",
-          "description": "Focus the pane to the left in navigate mode. Left arrow is always an alias."
+          "default": "unset",
+          "description": "Focus the pane to the left in navigate mode. Unset by default; left arrow always focuses the pane to the left. Pane movement outside navigate mode uses focus_pane_left."
         },
         {
           "key": "keys.navigate_pane_down",
           "type": "keybinding",
-          "default": "\"j\"",
-          "description": "Focus the pane below in navigate mode."
+          "default": "unset",
+          "description": "Focus the pane below in navigate mode. Unset by default; up and down arrows move between spaces instead. Pane movement outside navigate mode uses focus_pane_down."
         },
         {
           "key": "keys.navigate_pane_up",
           "type": "keybinding",
-          "default": "\"k\"",
-          "description": "Focus the pane above in navigate mode."
+          "default": "unset",
+          "description": "Focus the pane above in navigate mode. Unset by default; up and down arrows move between spaces instead. Pane movement outside navigate mode uses focus_pane_up."
         },
         {
           "key": "keys.navigate_pane_right",
           "type": "keybinding",
-          "default": "\"l\"",
-          "description": "Focus the pane to the right in navigate mode. Right arrow is always an alias."
+          "default": "unset",
+          "description": "Focus the pane to the right in navigate mode. Unset by default; right arrow always focuses the pane to the right. Pane movement outside navigate mode uses focus_pane_right."
         },
         {
           "key": "keys.detach",

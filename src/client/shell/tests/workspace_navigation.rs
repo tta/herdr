@@ -1026,3 +1026,119 @@ fn kitty_ctrl_bracket_cancels_a_blocked_foreign_preview() {
     assert_ne!(state.mode, ClientShellMode::Navigate);
     assert!(state.navigate_workspace_id.is_none());
 }
+
+#[test]
+fn navigate_jk_and_arrows_move_between_spaces() {
+    let local = ClientEndpointId::Local;
+    // Each key walks the three spaces in order, wraps, and walks back.
+    for (down, up) in [
+        (b"j".to_vec(), b"k".to_vec()),
+        (b"\x1b[B".to_vec(), b"\x1b[A".to_vec()),
+    ] {
+        let mut state = local_navigation_state(false);
+        enter_navigation(&mut state);
+        assert_selected(&state, &local, "ws_1");
+
+        preview_key(&mut state, &down);
+        assert_selected(&state, &local, "ws_2");
+        preview_key(&mut state, &down);
+        assert_selected(&state, &local, "ws_3");
+        preview_key(&mut state, &down);
+        assert_selected(&state, &local, "ws_1");
+        preview_key(&mut state, &up);
+        assert_selected(&state, &local, "ws_3");
+
+        assert_eq!(state.mode, ClientShellMode::Navigate);
+        // preview_key already asserts no pane focus or open request was sent.
+        let enter = state.handle_input_bytes(b"\r");
+        let focused = enter.actions.iter().find_map(|action| match action {
+            ClientShellAction::ActivateEndpoint {
+                target: Some(ClientEndpointFocusTarget::Workspace(id)),
+                ..
+            } => Some(id.clone()),
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                crate::api::schema::Method::WorkspaceFocus(target) => {
+                    Some(target.workspace_id.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        });
+        assert_eq!(focused.as_deref(), Some("ws_3"), "{:?}", enter.actions);
+    }
+}
+
+#[test]
+fn navigate_jk_no_longer_move_pane_focus() {
+    let mut state = local_navigation_state(false);
+    enter_navigation(&mut state);
+
+    for key in [&b"j"[..], &b"k"[..]] {
+        let outcome = state.handle_input_bytes(key);
+        assert!(
+            outcome.actions.is_empty() && outcome.requests.is_empty(),
+            "{key:?} must move the space selection only: {:?} {:?}",
+            outcome.actions,
+            outcome.requests
+        );
+        assert_eq!(state.mode, ClientShellMode::Navigate);
+    }
+    assert_selected(&state, &ClientEndpointId::Local, "ws_1");
+}
+
+#[test]
+fn navigate_left_and_right_still_focus_panes_and_prefix_jk_still_moves_panes() {
+    use crate::api::schema::{Method, PaneDirection};
+
+    for (key, direction) in [
+        (&b"\x1b[D"[..], PaneDirection::Left),
+        (&b"\x1b[C"[..], PaneDirection::Right),
+    ] {
+        let mut state = local_navigation_state(false);
+        enter_navigation(&mut state);
+        let outcome = state.handle_input_bytes(key);
+        let [ClientShellAction::Endpoint { request, .. }] = outcome.actions.as_slice() else {
+            panic!("expected a directional pane focus request for {key:?}");
+        };
+        let Method::PaneFocusDirection(params) = &request.method else {
+            panic!("expected PaneFocusDirection for {key:?}");
+        };
+        assert_eq!(params.direction, direction);
+        assert_eq!(state.mode, ClientShellMode::Navigate);
+    }
+
+    // Outside navigate mode, prefix+j / prefix+k keep moving pane focus.
+    for (key, direction) in [(b'j', PaneDirection::Down), (b'k', PaneDirection::Up)] {
+        let mut state = local_navigation_state(false);
+        preview_key(&mut state, &[0x02]);
+        let outcome = state.handle_input_bytes(&[key]);
+        let [ClientShellAction::Endpoint { request, .. }] = outcome.actions.as_slice() else {
+            panic!(
+                "expected a directional pane focus request for prefix+{}",
+                key as char
+            );
+        };
+        let Method::PaneFocusDirection(params) = &request.method else {
+            panic!("expected PaneFocusDirection for prefix+{}", key as char);
+        };
+        assert_eq!(params.direction, direction);
+    }
+}
+
+#[test]
+fn user_navigate_bindings_still_control_space_movement() {
+    let config: Config =
+        toml::from_str("[keys]\nnavigate_workspace_up = \"n\"\nnavigate_workspace_down = \"p\"\n")
+            .unwrap();
+    let mut state = local_navigation_state(false);
+    state.config.keybinds = config.live_keybinds_with_diagnostics().unwrap().0;
+    enter_navigation(&mut state);
+
+    preview_key(&mut state, b"p");
+    assert_selected(&state, &ClientEndpointId::Local, "ws_2");
+    preview_key(&mut state, b"n");
+    assert_selected(&state, &ClientEndpointId::Local, "ws_1");
+    // The arrow aliases stay available alongside the user's keys.
+    preview_key(&mut state, b"\x1b[B");
+    assert_selected(&state, &ClientEndpointId::Local, "ws_2");
+}
